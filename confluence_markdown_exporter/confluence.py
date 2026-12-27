@@ -2603,8 +2603,44 @@ class Page(Document):
             logger.debug(f"Error parsing clientside macros from storage for page {self.id}: {e}")
             return set()
 
+    def _drawio_embed_page(self, params: dict[str, str]) -> "Page | None":
+        """Return the page that holds the diagram of an `inc-drawio` macro.
+
+        Follows the lookup of the draw.io app. Returns None for a diagram that is stored
+        outside Confluence.
+        """
+        if (
+            params.get("service") in ("GDrive", "OneDrive")
+            or params.get("diagramUrl")
+            or params.get("csvFileUrl")
+        ):
+            return None
+        page_id = params.get("pageId", "")
+        if not page_id.isdigit() or int(page_id) == int(self.id):
+            return self
+        return Page.from_id(int(page_id), self.base_url)
+
+    def _embedded_drawio_attachments(self) -> list["Attachment"]:
+        """Return the attachments shown by `inc-drawio` macros, also those of other pages."""
+        if "inc-drawio" not in self.body_storage:
+            return []
+        attachments: list[Attachment] = []
+        soup = BeautifulSoup(f"<root>{self.body_storage}</root>", "xml")
+        for macro in soup.find_all("structured-macro", {"name": "inc-drawio"}):
+            params = self.Converter._macro_params(cast("Tag", macro))
+            name = params.get("diagramName")
+            if name and (page := self._drawio_embed_page(params)):
+                attachments += page.get_attachments_by_title(name)
+                attachments += page.get_attachments_by_title(f"{name}.png")
+        return attachments
+
     def _attachments_for_export(self) -> list["Attachment"]:
-        """Return the subset of attachments that should be exported for this page."""
+        """Return the attachments that should be exported for this page."""
+        attachments = [*self._own_attachments_for_export(), *self._embedded_drawio_attachments()]
+        return list({a.id: a for a in attachments}.values())
+
+    def _own_attachments_for_export(self) -> list["Attachment"]:
+        """Return the subset of this page's attachments that should be exported."""
         if settings.export.attachments_export == "all":
             return list(self.attachments)
 
@@ -3146,6 +3182,7 @@ class Page(Document):
                     "details": self.convert_page_properties,
                     "drawio": self.convert_drawio,
                     "gliffy": self.convert_gliffy,
+                    "inc-drawio": self.convert_inc_drawio,
                     "plantuml": self.convert_plantuml,
                     "plantumlcloud": self.convert_plantumlcloud,
                     "scroll-ignore": self.convert_hidden_content,
@@ -4218,10 +4255,34 @@ class Page(Document):
             if not drawio_name:
                 return ""
 
-            # Find and render attachments
+            return self._drawio_link(self.page, drawio_name)
+
+        def convert_inc_drawio(self, el: BeautifulSoup, text: str, parent_tags: list[str]) -> str:
+            """Convert the draw.io macro that embeds an existing diagram, e.g. of another page."""
+            macro_id = el.get("data-macro-id")
+            macro = next(
+                (
+                    m
+                    for m in self._storage_macros_by_name("inc-drawio")
+                    if macro_id and m.get("macro-id") == macro_id
+                ),
+                None,
+            )
+            params = self._macro_params(macro) if macro else {}
+            drawio_name = params.get("diagramName")
+            if not drawio_name:
+                return "\n<!-- DrawIO diagram (source not found) -->\n\n"
+
+            page = self.page._drawio_embed_page(params)
+            if page is None:
+                return f"\n<!-- DrawIO diagram `{drawio_name}` is stored outside Confluence -->\n\n"
+            return self._drawio_link(page, drawio_name)
+
+        def _drawio_link(self, page: "Page", drawio_name: str) -> str:
+            """Render a diagram attached to `page` as its preview image linking to its source."""
             preview_name = f"{drawio_name}.png"
-            drawio_attachments = self.page.get_attachments_by_title(drawio_name)
-            preview_attachments = self.page.get_attachments_by_title(preview_name)
+            drawio_attachments = page.get_attachments_by_title(drawio_name)
+            preview_attachments = page.get_attachments_by_title(preview_name)
 
             if not drawio_attachments or not preview_attachments:
                 return f"\n<!-- DrawIO diagram `{drawio_name}` not found -->\n\n"

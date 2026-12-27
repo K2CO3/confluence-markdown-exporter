@@ -200,6 +200,7 @@ class TestDrawIOServerDCFallback:
         converter = MagicMock(spec=Converter)
         converter.page = page
         converter._get_path_for_href = MagicMock(return_value="attachments/architecture.drawio")
+        converter._drawio_link = lambda page, name: Converter._drawio_link(converter, page, name)
 
         # Cloud HTML format with |diagramName=...| pattern
         html_el = BeautifulSoup("Something |diagramName=architecture| something", "html.parser")
@@ -237,6 +238,7 @@ class TestDrawIOServerDCFallback:
         converter.page = page
         converter.options = {"href_mode": "relative"}
         converter._get_path_for_href = MagicMock(return_value="attachments/architecture.drawio")
+        converter._drawio_link = lambda page, name: Converter._drawio_link(converter, page, name)
         _bind_storage_helpers(converter)
         converter._convert_drawio_embedded_mermaid = MagicMock(return_value=None)
         converter.convert_img = (
